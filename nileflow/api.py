@@ -1,0 +1,25 @@
+"""Loopback-only demo API. Add authentication before exposing to a network."""
+import os
+from fastapi import FastAPI,HTTPException
+from pydantic import BaseModel,Field
+from nileflow.engine import Engine
+
+def create_app(path=None):
+    engine=Engine(path or os.environ.get('NILEFLOW_DB','nileflow.db'))
+    app=FastAPI(title='NileFlow local scheduler',version='0.1.0')
+    class Submission(BaseModel):
+        idempotency_key: str=Field(min_length=1,max_length=200)
+        tasks: list[dict]=Field(min_length=1,max_length=1000)
+    @app.post('/workflows',status_code=201)
+    def submit(body:Submission):
+        try: return {'id':engine.submit(body.tasks,body.idempotency_key)}
+        except (ValueError,KeyError,TypeError,RecursionError) as e: raise HTTPException(422,str(e))
+    @app.get('/workflows/{wid}')
+    def status(wid:str):
+        try: return {'tasks':engine.snapshot(wid)}
+        except KeyError: raise HTTPException(404,'workflow not found')
+    @app.get('/workflows/{wid}/events')
+    def events(wid:str): return {'events':engine.events(wid)}
+    @app.post('/workflows/{wid}/cancel')
+    def cancel(wid:str): return {'cancelled':engine.cancel(wid)}
+    return app

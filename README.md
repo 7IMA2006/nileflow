@@ -1,0 +1,70 @@
+# NileFlow
+
+A durable **local** DAG job engine for data and AI pipelines. SQLite stores workflows, tasks, dependencies, expiring worker leases and an append-only event log. Built as an experimental open-source systems project, not a production orchestration replacement.
+
+## Working features
+
+- Workflow submission with content-checked idempotency keys.
+- DAG validation, cycle rejection, dependency-aware execution and fan-in outputs.
+- Atomic task claims using `BEGIN IMMEDIATE`, WAL and a busy timeout.
+- Per-attempt random lease tokens. Expired workers cannot commit stale results.
+- Heartbeat renewal, lease-expiry recovery, bounded attempts and exponential retry delay.
+- Transitive cancellation after dependency failure, and explicit workflow cancellation.
+- FastAPI submission/status/cancellation/events interface and locally registered handlers.
+- No code execution from payloads. Payloads and results are JSON.
+- 16 tests including parallel claims, restart recovery, stale completion, retries and cancellation.
+
+## Architecture
+
+```text
+Client -> submit DAG + idempotency key -> SQLite transaction
+                                               |
+Worker -> claim ready task -> attempt lease -----+
+   |            |
+ handler     heartbeat
+   |
+ complete / fail -> fenced state transition -> children become eligible
+                                               |
+                              ordered audit events + API inspection
+```
+
+## Run
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e '.[test]'
+pytest -q
+python examples/pipeline.py
+uvicorn nileflow.api:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+The example extracts `[10,20,30,40]`, runs sum and count independently, and joins them to compute a mean of `25.0`. Re-running it uses the same workflow rather than creating duplicates. Run against a fresh DB to execute again.
+
+The API submits and inspects work. It does not execute handlers itself. A worker process imports a trusted handler registry and calls `run_once(engine, handlers)`. Long-running handlers must arrange heartbeats using the engine API; the simple worker helper does not run a heartbeat thread. An expired attempt may continue computing, but its state write is rejected.
+
+## Execution guarantees, read before use
+
+This is **at-least-once**, not exactly-once execution. Leases fence writes to this scheduler only. They cannot undo an external email, payment or model-provider call performed by a stale handler. Side-effecting handlers require their own idempotency key and external deduplication. Cancellation invalidates the lease but does not kill running Python code.
+
+SQLite serializes scheduler writes. Use one local disk database shared by local processes, not NFS or replicas. Tests cover 8 concurrent claim threads over 40 tasks, not cluster scale or a throughput benchmark. Worker clocks must agree if multiple processes share the DB. There is no auth, tenancy, secrets service, retention policy or automatic deployment. Bind the demo API to loopback only.
+
+## Files
+
+| File | Responsibility |
+| --- | --- |
+| `nileflow/engine.py` | Schema, transactions, DAG validation, claims, leases, retries, state and event queries |
+| `nileflow/worker.py` | Trusted handler dispatch, result serialization check, failure reporting |
+| `nileflow/api.py` | Local HTTP submission and inspection |
+| `examples/pipeline.py` | Executable fan-out/fan-in example |
+| `tests/test_engine.py` | Failure, recovery, idempotency, concurrency and validation tests |
+| `tests/test_api.py` | HTTP integration tests |
+| `.github/workflows/ci.yml` | Python 3.10/3.11/3.12 test matrix |
+
+## Design tradeoffs
+
+A transaction covers each state transition, never handler execution. This keeps database lock duration short. An expired lease is reconciled on claim or status inspection, so no separate janitor is needed, but recovery is not instantaneous without polling. Different workflow content under the same idempotency key is rejected rather than silently reused. Failed parents cancel descendants instead of leaving them pending forever.
+
+Next: process-level crash injection, load benchmarks, handler heartbeat helper, schema migrations, structured metrics and an authenticated UI. No certification, commercial use or adoption claim is made.
+
+MIT license.
