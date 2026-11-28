@@ -86,3 +86,7 @@ Regression tests now repeat cancellation-versus-completion races 30 times, check
 State changes and audit events commit together. Regression tests inject exceptions during the second submission event and during completion-event persistence; both prove that partial rows/state changes roll back. These are injected Python failures, not physical power-cut or filesystem-corruption tests.
 
 Lease duration and retry backoff must be finite numbers; NaN/Infinity are rejected rather than producing stuck tasks. Names/handler identifiers and idempotency keys are limited to 200 characters, and serialized workflow/result JSON to 1 MB each. These application checks run after HTTP body parsing and are not an ingress/body-size or memory-exhaustion defense. Configure a reverse proxy body limit before exposing the API. Oversized results do not commit success and the existing attempt can still submit a smaller result or expire/retry. 38 local tests pass.
+
+## Backup and restore drill
+
+`python -m nileflow.backup --source nileflow.db --destination backups/new-name.db` creates an exclusive mode-0600 online SQLite snapshot and runs integrity checking. The restore regression checks a running task recovers under a new attempt and its old token cannot complete. Follow `docs/RECOVERY.md` before any restore: stop original workers, reconcile external side effects and never run original/restored databases as peers. No offsite backup, encryption, retention schedule or measured RPO/RTO is supplied. 40 local tests pass.
