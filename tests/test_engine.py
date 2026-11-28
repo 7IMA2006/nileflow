@@ -86,3 +86,13 @@ def test_invalid_result_is_not_marked_success(engine):
     w=engine.submit(one(),'invalid');t=engine.claim()
     with pytest.raises(ValueError): engine.complete(t['id'],t['lease_token'],float('nan'))
     assert engine.snapshot(w)[0]['state']=='running'
+
+
+def test_full_depth_validation(engine):
+    spec=[dict(name=str(i),handler='x',depends_on=[str(i-1)] if i else []) for i in range(1000)]
+    assert engine.submit(spec,'deep')
+
+def test_invalid_worker_result_retries(engine):
+    w=engine.submit(one(max_attempts=1),'bad-result')
+    run_once(engine,{'identity':lambda p,d:float('nan')})
+    assert engine.snapshot(w)[0]['state']=='failed'

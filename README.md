@@ -12,7 +12,7 @@ A durable **local** DAG job engine for data and AI pipelines. SQLite stores work
 - Transitive cancellation after dependency failure, and explicit workflow cancellation.
 - FastAPI submission/status/cancellation/events interface and locally registered handlers.
 - No code execution from payloads. Payloads and results are JSON.
-- 16 tests including parallel claims, restart recovery, stale completion, retries and cancellation.
+- 18 tests including parallel claims, restart recovery, stale completion, retries and cancellation.
 
 ## Architecture
 

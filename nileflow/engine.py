@@ -5,7 +5,7 @@ import json
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from pathlib import Path
 
 SCHEMA = '''
@@ -38,7 +38,7 @@ class Engine:
         if self.path == ':memory:':
             raise ValueError('Use a file-backed database; connections are per operation')
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as c:
+        with closing(self._connect()) as c:
             c.execute('PRAGMA journal_mode=WAL')
             c.executescript(SCHEMA)
 
@@ -57,7 +57,7 @@ class Engine:
             yield c
             c.execute('COMMIT')
         except BaseException:
-            c.execute('ROLLBACK')
+            if c.in_transaction: c.execute('ROLLBACK')
             raise
         finally:
             c.close()
@@ -70,25 +70,34 @@ class Engine:
     def validate(spec):
         if not isinstance(spec,list) or not spec or len(spec)>1000:
             raise ValueError('tasks must contain 1..1000 entries')
+        if any(not isinstance(t,dict) or 'name' not in t for t in spec):
+            raise ValueError('each task must be an object with a name')
         names=[t['name'] for t in spec]
         if any(not isinstance(n,str) or not n for n in names) or len(set(names))!=len(names):
             raise ValueError('task names must be nonempty and unique')
         graph={t['name']:t.get('depends_on',[]) for t in spec}
         for t in spec:
+            deps=graph[t['name']]
+            if not isinstance(deps,list) or any(not isinstance(p,str) for p in deps):
+                raise ValueError('depends_on must be a list of names')
             if not isinstance(t.get('handler'),str) or not t['handler']:
                 raise ValueError('handler is required')
             if type(t.get('max_attempts',3)) is not int or not 1<=t.get('max_attempts',3)<=100:
                 raise ValueError('max_attempts must be 1..100')
             if any(p not in graph for p in graph[t['name']]):
                 raise ValueError('unknown dependency')
-        visiting=set(); done=set()
-        def visit(n):
-            if n in visiting: raise ValueError('dependency cycle')
-            if n in done: return
-            visiting.add(n)
-            for p in graph[n]: visit(p)
-            visiting.remove(n); done.add(n)
-        for n in names: visit(n)
+        # Iterative topological traversal supports the full 1000-task limit.
+        remaining={n:len(set(parents)) for n,parents in graph.items()}
+        children={n:[] for n in graph}
+        for n,parents in graph.items():
+            for parent in set(parents): children[parent].append(n)
+        ready=[n for n in graph if remaining[n]==0];count=0
+        while ready:
+            n=ready.pop();count+=1
+            for child in children[n]:
+                remaining[child]-=1
+                if remaining[child]==0:ready.append(child)
+        if count!=len(graph):raise ValueError('dependency cycle')
 
     def submit(self, tasks, idempotency_key):
         self.validate(tasks)
@@ -191,5 +200,5 @@ class Engine:
             return [dict(t, result=json.loads(t['result']) if t['result'] else None) for t in rows]
 
     def events(self,workflow_id):
-        with self._connect() as c:
+        with closing(self._connect()) as c:
             return [dict(t) for t in c.execute('SELECT e.* FROM events e JOIN tasks t ON t.id=e.task_id WHERE t.workflow_id=? ORDER BY seq',(workflow_id,))]
