@@ -1,6 +1,7 @@
 """Durable SQLite DAG scheduler. At-least-once execution, fenced state writes."""
 from __future__ import annotations
 import hashlib
+import math
 import json
 import sqlite3
 import time
@@ -73,14 +74,14 @@ class Engine:
         if any(not isinstance(t,dict) or 'name' not in t for t in spec):
             raise ValueError('each task must be an object with a name')
         names=[t['name'] for t in spec]
-        if any(not isinstance(n,str) or not n for n in names) or len(set(names))!=len(names):
+        if any(not isinstance(n,str) or not n or len(n)>200 for n in names) or len(set(names))!=len(names):
             raise ValueError('task names must be nonempty and unique')
         graph={t['name']:t.get('depends_on',[]) for t in spec}
         for t in spec:
             deps=graph[t['name']]
             if not isinstance(deps,list) or any(not isinstance(p,str) for p in deps):
                 raise ValueError('depends_on must be a list of names')
-            if not isinstance(t.get('handler'),str) or not t['handler']:
+            if not isinstance(t.get('handler'),str) or not t['handler'] or len(t['handler'])>200:
                 raise ValueError('handler is required')
             if type(t.get('max_attempts',3)) is not int or not 1<=t.get('max_attempts',3)<=100:
                 raise ValueError('max_attempts must be 1..100')
@@ -101,9 +102,10 @@ class Engine:
 
     def submit(self, tasks, idempotency_key):
         self.validate(tasks)
-        if not isinstance(idempotency_key,str) or not idempotency_key.strip():
+        if not isinstance(idempotency_key,str) or not idempotency_key.strip() or len(idempotency_key)>200:
             raise ValueError('nonempty idempotency key required')
         encoded=json.dumps(tasks,sort_keys=True,separators=(',',':'),allow_nan=False)
+        if len(encoded.encode())>1_000_000:raise ValueError('workflow JSON exceeds 1 MB')
         digest=hashlib.sha256(encoded.encode()).hexdigest()
         with self._transaction() as c:
             old=c.execute('SELECT id,digest FROM workflows WHERE idempotency_key=?',(idempotency_key,)).fetchone()
@@ -139,7 +141,7 @@ class Engine:
                 self._event(c,t['id'],'dependency_cancelled')
 
     def claim(self, lease_seconds=30):
-        if lease_seconds<=0: raise ValueError('lease_seconds must be positive')
+        if not isinstance(lease_seconds,(int,float)) or not math.isfinite(lease_seconds) or lease_seconds<=0: raise ValueError('lease_seconds must be finite and positive')
         with self._transaction() as c:
             self._reconcile(c)
             t=c.execute("""SELECT * FROM tasks t WHERE state='pending' AND available_at<=?
@@ -161,20 +163,21 @@ class Engine:
         return t
 
     def heartbeat(self,task_id,token,lease_seconds=30):
-        if lease_seconds<=0: raise ValueError('lease_seconds must be positive')
+        if not isinstance(lease_seconds,(int,float)) or not math.isfinite(lease_seconds) or lease_seconds<=0: raise ValueError('lease_seconds must be finite and positive')
         with self._transaction() as c:
             self._owned(c,task_id,token)
             c.execute('UPDATE tasks SET lease_until=? WHERE id=?',(self.clock()+lease_seconds,task_id))
 
     def complete(self,task_id,token,result):
         encoded=json.dumps(result,allow_nan=False)
+        if len(encoded.encode())>1_000_000:raise ValueError('result JSON exceeds 1 MB')
         with self._transaction() as c:
             self._owned(c,task_id,token)
             c.execute("UPDATE tasks SET state='succeeded',result=?,lease_until=NULL,lease_token=NULL,error=NULL WHERE id=?",(encoded,task_id))
             self._event(c,task_id,'succeeded')
 
     def fail(self,task_id,token,error,backoff_seconds=1):
-        if backoff_seconds<0: raise ValueError('backoff must be nonnegative')
+        if not isinstance(backoff_seconds,(int,float)) or not math.isfinite(backoff_seconds) or backoff_seconds<0: raise ValueError('backoff must be finite and nonnegative')
         with self._transaction() as c:
             t=self._owned(c,task_id,token)
             final=t['attempt']>=t['max_attempts']

@@ -80,3 +80,9 @@ Authenticated `GET /metrics` returns Prometheus text gauges for task states, rea
 `python benchmarks/local_load.py` submits and completes 1,000 no-op tasks with four local threads. The recorded single run is in `evidence/local-load.json`. Its timing reflects the temporary filesystem and machine used for that run, not durable-disk performance, production capacity or an SLO. No application/model work is included. Every task succeeded at attempt 1. Re-run on your target disk and workload before making a capacity decision.
 
 Regression tests now repeat cancellation-versus-completion races 30 times, checking only one terminal event can win, and verify heartbeat fencing at the exact expiry boundary. They do not prove all possible OS/crash/storage interleavings. 26 local tests pass.
+
+## Transaction failure and input limits
+
+State changes and audit events commit together. Regression tests inject exceptions during the second submission event and during completion-event persistence; both prove that partial rows/state changes roll back. These are injected Python failures, not physical power-cut or filesystem-corruption tests.
+
+Lease duration and retry backoff must be finite numbers; NaN/Infinity are rejected rather than producing stuck tasks. Names/handler identifiers and idempotency keys are limited to 200 characters, and serialized workflow/result JSON to 1 MB each. These application checks run after HTTP body parsing and are not an ingress/body-size or memory-exhaustion defense. Configure a reverse proxy body limit before exposing the API. Oversized results do not commit success and the existing attempt can still submit a smaller result or expire/retry. 38 local tests pass.
