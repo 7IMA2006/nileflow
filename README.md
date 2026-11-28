@@ -12,7 +12,7 @@ A durable **local** DAG job engine for data and AI pipelines. SQLite stores work
 - Transitive cancellation after dependency failure, and explicit workflow cancellation.
 - FastAPI submission/status/cancellation/events interface and locally registered handlers.
 - No code execution from payloads. Payloads and results are JSON.
-- 18 tests including parallel claims, restart recovery, stale completion, retries and cancellation.
+- 20 tests including parallel claims, restart recovery, stale completion, retries and cancellation.
 
 ## Architecture
 
@@ -47,7 +47,7 @@ The API submits and inspects work. It does not execute handlers itself. A worker
 
 This is **at-least-once**, not exactly-once execution. Leases fence writes to this scheduler only. They cannot undo an external email, payment or model-provider call performed by a stale handler. Side-effecting handlers require their own idempotency key and external deduplication. Cancellation invalidates the lease but does not kill running Python code.
 
-SQLite serializes scheduler writes. Use one local disk database shared by local processes, not NFS or replicas. Tests cover 8 concurrent claim threads over 40 tasks, not cluster scale or a throughput benchmark. Worker clocks must agree if multiple processes share the DB. There is no auth, tenancy, secrets service, retention policy or automatic deployment. Bind the demo API to loopback only.
+SQLite serializes scheduler writes. Use one local disk database shared by local processes, not NFS or replicas. Tests cover 8 concurrent claim threads over 40 tasks, four independent OS processes completing 60 tasks without duplicate attempts, and a worker process exiting immediately after claiming a task. These are correctness tests, not a throughput benchmark. Worker clocks must agree if multiple processes share the DB. There is no auth, tenancy, secrets service, retention policy or automatic deployment. Bind the demo API to loopback only.
 
 ## Files
 
@@ -65,6 +65,6 @@ SQLite serializes scheduler writes. Use one local disk database shared by local 
 
 A transaction covers each state transition, never handler execution. This keeps database lock duration short. An expired lease is reconciled on claim or status inspection, so no separate janitor is needed, but recovery is not instantaneous without polling. Different workflow content under the same idempotency key is rejected rather than silently reused. Failed parents cancel descendants instead of leaving them pending forever.
 
-Next: process-level crash injection, load benchmarks, handler heartbeat helper, schema migrations, structured metrics and an authenticated UI. No certification, commercial use or adoption claim is made.
+Next: load benchmarks, handler heartbeat helper, schema migrations, structured metrics and an authenticated UI. No certification, commercial use or adoption claim is made.
 
 MIT license.
