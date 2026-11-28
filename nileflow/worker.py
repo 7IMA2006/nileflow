@@ -1,5 +1,5 @@
 """Only locally registered handlers can execute. Payloads are JSON, never code."""
-from nileflow.engine import LostLease
+from nileflow.engine import LostLease, encode_result
 
 def run_once(engine,handlers,lease_seconds=30):
     task=engine.claim(lease_seconds)
@@ -7,8 +7,7 @@ def run_once(engine,handlers,lease_seconds=30):
     try:
         handler=handlers[task['handler']]
         result=handler(task['payload'],task['parents'])
-        import json
-        json.dumps(result,allow_nan=False)
+        encode_result(result)
     except Exception as error:
         try: engine.fail(task['id'],task['lease_token'],str(error))
         except LostLease: pass
@@ -20,7 +19,6 @@ def run_once(engine,handlers,lease_seconds=30):
 
 def run_with_heartbeat(engine,handlers,lease_seconds=30):
     """One synchronous handler plus a renewing thread. Cannot stop side effects."""
-    import json
     import threading
     if lease_seconds<=0:raise ValueError('lease_seconds must be positive')
     task=engine.claim(lease_seconds)
@@ -34,7 +32,7 @@ def run_with_heartbeat(engine,handlers,lease_seconds=30):
     thread=threading.Thread(target=renew,daemon=True);thread.start()
     try:
         result=handlers[task['handler']](task['payload'],task['parents'])
-        json.dumps(result,allow_nan=False)
+        encode_result(result)
         if not lost.is_set():
             try:engine.complete(task['id'],task['lease_token'],result)
             except LostLease:pass

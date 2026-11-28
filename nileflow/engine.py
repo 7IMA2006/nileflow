@@ -29,6 +29,12 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE INDEX IF NOT EXISTS task_ready ON tasks(state,available_at);
 '''
 
+def encode_result(result):
+    encoded=json.dumps(result,allow_nan=False)
+    if len(encoded.encode())>1_000_000:raise ValueError('result JSON exceeds 1 MB')
+    return encoded
+
+
 class LostLease(RuntimeError):
     """The owner no longer has permission to publish this attempt's result."""
 
@@ -169,8 +175,7 @@ class Engine:
             c.execute('UPDATE tasks SET lease_until=? WHERE id=?',(self.clock()+lease_seconds,task_id))
 
     def complete(self,task_id,token,result):
-        encoded=json.dumps(result,allow_nan=False)
-        if len(encoded.encode())>1_000_000:raise ValueError('result JSON exceeds 1 MB')
+        encoded=encode_result(result)
         with self._transaction() as c:
             self._owned(c,task_id,token)
             c.execute("UPDATE tasks SET state='succeeded',result=?,lease_until=NULL,lease_token=NULL,error=NULL WHERE id=?",(encoded,task_id))
