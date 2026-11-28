@@ -90,3 +90,5 @@ Lease duration and retry backoff must be finite numbers; NaN/Infinity are reject
 ## Backup and restore drill
 
 `python -m nileflow.backup --source nileflow.db --destination backups/new-name.db` creates an exclusive mode-0600 online SQLite snapshot and runs integrity checking. The restore regression checks a running task recovers under a new attempt and its old token cannot complete. Follow `docs/RECOVERY.md` before any restore: stop original workers, reconcile external side effects and never run original/restored databases as peers. No offsite backup, encryption, retention schedule or measured RPO/RTO is supplied. 40 local tests pass.
+
+Ten seeded randomized DAG scenarios combine completion, failure and expiry. They assert dependency ordering, bounded attempts, eventual terminal states, ordered unique events, at most one success event and rejection of every expired token. This samples scenarios; it is not exhaustive model checking. 50 local tests pass in the current suite.
