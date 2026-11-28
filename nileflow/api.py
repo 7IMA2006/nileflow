@@ -1,12 +1,18 @@
 """Loopback-only demo API. Add authentication before exposing to a network."""
 import os
-from fastapi import FastAPI,HTTPException
+import secrets
+from fastapi import FastAPI,HTTPException,Depends,Header
 from pydantic import BaseModel,Field
 from nileflow.engine import Engine
 
 def create_app(path=None):
     engine=Engine(path or os.environ.get('NILEFLOW_DB','nileflow.db'))
     app=FastAPI(title='NileFlow local scheduler',version='0.1.0')
+    def authorize(x_api_key: str | None = Header(default=None)):
+        expected=os.environ.get('NILEFLOW_API_KEY','')
+        if not expected:raise HTTPException(503,'Set NILEFLOW_API_KEY to enable API access')
+        if not x_api_key or not secrets.compare_digest(x_api_key,expected):raise HTTPException(401,'Invalid API key')
+    app.router.dependencies.append(Depends(authorize))
     class Submission(BaseModel):
         idempotency_key: str=Field(min_length=1,max_length=200)
         tasks: list[dict]=Field(min_length=1,max_length=1000)
