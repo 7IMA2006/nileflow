@@ -72,3 +72,11 @@ MIT license.
 ## API protection and heartbeat helper
 
 All workflow API routes now require `X-API-Key` matching `NILEFLOW_API_KEY`; an unset server key fails closed. Read `SECURITY.md`. The earlier no-auth limitation is superseded by this basic shared-key control, not by full production authorization. `run_with_heartbeat(engine, handlers, lease_seconds=30)` renews a task's lease in a helper thread. A regression runs a real handler beyond its initial lease and checks it stays on attempt 1. Renewal failure fences helper publication, but cannot interrupt handler side effects. The simpler `run_once` remains available without automatic renewal.
+
+## Operational snapshot and reproducible local load
+
+Authenticated `GET /metrics` returns Prometheus text gauges for task states, ready tasks, expired running leases and retry attempts. They are computed from a consistent database read without reconciling or changing task state. An expired lease remains visible until a worker claim or status read reconciles it. Metrics do not contain workflow IDs, task names, payloads or handler-error text. There is no collector, alert manager or dashboard deployed. Metric reads scan the local database and should not be scraped aggressively on large histories; start at 60 seconds.
+
+`python benchmarks/local_load.py` submits and completes 1,000 no-op tasks with four local threads. The recorded single run is in `evidence/local-load.json`. Its timing reflects the temporary filesystem and machine used for that run, not durable-disk performance, production capacity or an SLO. No application/model work is included. Every task succeeded at attempt 1. Re-run on your target disk and workload before making a capacity decision.
+
+Regression tests now repeat cancellation-versus-completion races 30 times, checking only one terminal event can win, and verify heartbeat fencing at the exact expiry boundary. They do not prove all possible OS/crash/storage interleavings. 26 local tests pass.

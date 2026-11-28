@@ -19,3 +19,11 @@ def test_api_auth_fails_closed(tmp_path,monkeypatch):
     assert c.get('/workflows/unknown').status_code==503
     monkeypatch.setenv('NILEFLOW_API_KEY','test-key')
     assert c.get('/workflows/unknown').status_code==401
+
+def test_metrics_is_authenticated(tmp_path,monkeypatch):
+    monkeypatch.setenv('NILEFLOW_API_KEY','test-key')
+    c=TestClient(create_app(tmp_path/'metrics.db'))
+    assert c.get('/metrics').status_code==401
+    response=c.get('/metrics',headers={'X-API-Key':'test-key'})
+    assert response.status_code==200
+    assert 'nileflow_expired_leases 0' in response.text

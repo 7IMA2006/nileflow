@@ -202,3 +202,19 @@ class Engine:
     def events(self,workflow_id):
         with closing(self._connect()) as c:
             return [dict(t) for t in c.execute('SELECT e.* FROM events e JOIN tasks t ON t.id=e.task_id WHERE t.workflow_id=? ORDER BY seq',(workflow_id,))]
+
+    def metrics(self):
+        """Read-only consistent DB snapshot. Does not reconcile expired leases."""
+        with closing(self._connect()) as c:
+            c.execute('BEGIN')
+            now=self.clock()
+            states={s:0 for s in ['pending','running','succeeded','failed','cancelled']}
+            states.update(dict(c.execute('SELECT state,count(*) FROM tasks GROUP BY state').fetchall()))
+            ready=c.execute("""SELECT count(*) FROM tasks t WHERE state='pending' AND available_at<=?
+                AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.parent_id
+                WHERE d.task_id=t.id AND p.state!='succeeded')""",(now,)).fetchone()[0]
+            expired=c.execute("SELECT count(*) FROM tasks WHERE state='running' AND lease_until<=?",(now,)).fetchone()[0]
+            retries=c.execute('SELECT coalesce(sum(case when attempt>1 then attempt-1 else 0 end),0) FROM tasks').fetchone()[0]
+            events=dict(c.execute('SELECT type,count(*) FROM events GROUP BY type').fetchall())
+            c.execute('COMMIT')
+        return {'tasks':states,'ready':ready,'expired_leases':expired,'retry_attempts':retries,'events':events}

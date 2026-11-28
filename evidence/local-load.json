@@ -1,0 +1,15 @@
+{
+  "python": "3.10.12",
+  "sqlite": "3.37.2",
+  "platform": "Linux-7.3.4-x86_64-with-glibc2.35",
+  "tasks": 1000,
+  "threads": 4,
+  "handler": "noop; no application work",
+  "submit_seconds": 0.01952347299999957,
+  "execute_seconds": 0.6310029770000014,
+  "tasks_per_second": 1584.7785770430648,
+  "claim_plus_complete_p50_seconds": 0.0004655899999974622,
+  "claim_plus_complete_p95_seconds": 0.0005897590000003561,
+  "all_succeeded_once": true,
+  "limits": "one local temporary DB; single run; threads not network workers; no durable hardware/fsync audit; not an SLO or maximum capacity"
+}

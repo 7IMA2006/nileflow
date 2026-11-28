@@ -3,6 +3,7 @@ import os
 import secrets
 from fastapi import FastAPI,HTTPException,Depends,Header
 from pydantic import BaseModel,Field
+from fastapi.responses import PlainTextResponse
 from nileflow.engine import Engine
 
 def create_app(path=None):
@@ -28,4 +29,12 @@ def create_app(path=None):
     def events(wid:str): return {'events':engine.events(wid)}
     @app.post('/workflows/{wid}/cancel')
     def cancel(wid:str): return {'cancelled':engine.cancel(wid)}
+    @app.get('/metrics',response_class=PlainTextResponse)
+    def metrics():
+        m=engine.metrics()
+        lines=['# TYPE nileflow_tasks gauge']
+        for state,count in m['tasks'].items():lines.append(f'nileflow_tasks{{state="{state}"}} {count}')
+        for key in ['ready','expired_leases','retry_attempts']:
+            lines.extend([f'# TYPE nileflow_{key} gauge',f'nileflow_{key} {m[key]}'])
+        return '\n'.join(lines)+'\n'
     return app
