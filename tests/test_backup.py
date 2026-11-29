@@ -28,3 +28,26 @@ def test_backup_does_not_overwrite_or_create_missing_source(tmp_path):
     with pytest.raises(FileNotFoundError):backup(missing,tmp_path/'new.db')
     assert not missing.exists()
     with pytest.raises(ValueError):backup(e.path,e.path)
+
+
+def test_busy_source_deadline_cleans_incomplete_copy(tmp_path):
+    import time
+    source=tmp_path/'locked.db';Engine(source)
+    locker=sqlite3.connect(source)
+    locker.execute('PRAGMA journal_mode=DELETE');locker.execute('BEGIN EXCLUSIVE')
+    destination=tmp_path/'copy.db';start=time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):backup(source,destination,max_seconds=.1)
+        assert time.monotonic()-start<2
+        assert not destination.exists()
+    finally:
+        locker.rollback();locker.close()
+    # Cleanup allows an explicit fresh attempt, rather than treating partial as complete.
+    assert backup(source,destination,max_seconds=5).is_file()
+
+
+@pytest.mark.parametrize('value',[0,-1,float('nan'),float('inf'),True])
+def test_invalid_backup_deadline_has_no_destination(tmp_path,value):
+    destination=tmp_path/'copy.db'
+    with pytest.raises(ValueError):backup(tmp_path/'missing',destination,max_seconds=value)
+    assert not destination.exists()
