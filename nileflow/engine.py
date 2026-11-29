@@ -84,6 +84,7 @@ class Engine:
             raise ValueError('task names must be nonempty and unique')
         graph={t['name']:t.get('depends_on',[]) for t in spec}
         for t in spec:
+            if set(t)-{'name','handler','payload','max_attempts','depends_on'}:raise ValueError('unexpected task fields')
             deps=graph[t['name']]
             if not isinstance(deps,list) or any(not isinstance(p,str) for p in deps):
                 raise ValueError('depends_on must be a list of names')
@@ -147,7 +148,7 @@ class Engine:
                 self._event(c,t['id'],'dependency_cancelled')
 
     def claim(self, lease_seconds=30):
-        if not isinstance(lease_seconds,(int,float)) or not math.isfinite(lease_seconds) or lease_seconds<=0: raise ValueError('lease_seconds must be finite and positive')
+        if type(lease_seconds) not in (int,float) or not 0<lease_seconds<=86400 or not math.isfinite(lease_seconds): raise ValueError('lease_seconds must be finite and positive')
         with self._transaction() as c:
             self._reconcile(c)
             t=c.execute("""SELECT * FROM tasks t WHERE state='pending' AND available_at<=?
@@ -169,7 +170,7 @@ class Engine:
         return t
 
     def heartbeat(self,task_id,token,lease_seconds=30):
-        if not isinstance(lease_seconds,(int,float)) or not math.isfinite(lease_seconds) or lease_seconds<=0: raise ValueError('lease_seconds must be finite and positive')
+        if type(lease_seconds) not in (int,float) or not 0<lease_seconds<=86400 or not math.isfinite(lease_seconds): raise ValueError('lease_seconds must be finite and positive')
         with self._transaction() as c:
             self._owned(c,task_id,token)
             c.execute('UPDATE tasks SET lease_until=? WHERE id=?',(self.clock()+lease_seconds,task_id))
@@ -182,7 +183,7 @@ class Engine:
             self._event(c,task_id,'succeeded')
 
     def fail(self,task_id,token,error,backoff_seconds=1):
-        if not isinstance(backoff_seconds,(int,float)) or not math.isfinite(backoff_seconds) or backoff_seconds<0: raise ValueError('backoff must be finite and nonnegative')
+        if type(backoff_seconds) not in (int,float) or not 0<=backoff_seconds<=3600 or not math.isfinite(backoff_seconds): raise ValueError('backoff must be finite and nonnegative')
         with self._transaction() as c:
             t=self._owned(c,task_id,token)
             final=t['attempt']>=t['max_attempts']

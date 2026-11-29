@@ -1,0 +1,33 @@
+{
+  "scope": "one local synthetic concurrent DAG/retry functional run, not controlled capacity or production latency",
+  "workflows": 200,
+  "tasks": 600,
+  "workers": 4,
+  "completed": 600,
+  "injected_retries": 200,
+  "metrics": {
+    "tasks": {
+      "pending": 0,
+      "running": 0,
+      "succeeded": 600,
+      "failed": 0,
+      "cancelled": 0
+    },
+    "ready": 0,
+    "expired_leases": 0,
+    "retry_attempts": 200,
+    "events": {
+      "claimed": 800,
+      "retry_scheduled": 200,
+      "submitted": 600,
+      "succeeded": 600
+    }
+  },
+  "all_dag_results_verified": true,
+  "elapsed_seconds": 0.7824,
+  "environment": {
+    "python": "3.10.12",
+    "sqlite": "3.37.2",
+    "platform": "Linux-7.3.4-x86_64-with-glibc2.35"
+  }
+}

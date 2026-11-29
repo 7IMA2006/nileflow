@@ -94,3 +94,11 @@ Lease duration and retry backoff must be finite numbers; NaN/Infinity are reject
 Ten seeded randomized DAG scenarios combine completion, failure and expiry. They assert dependency ordering, bounded attempts, eventual terminal states, ordered unique events, at most one success event and rejection of every expired token. This samples scenarios; it is not exhaustive model checking. 50 local tests pass in the current suite.
 
 Worker result validation uses the same JSON/finite-number/1 MB contract as engine completion, before the commit branch. Oversized or nonserializable results become normal failed attempts (with configured retry policy), rather than leaving the simple worker's task running until its lease expires. This does not make large handler computation memory-bounded: handlers still run trusted local Python and can allocate before returning.
+
+## Operational release 0.2
+
+API body cap is enforced on actual bytes before parsing, including chunked bodies. Unknown task/submission fields are rejected so misspelled retry settings cannot silently apply defaults. Numeric lease/backoff ranges now reject bool, huge integers and nonfinite inputs; leases max one day, base retry backoff max one hour. These are explicit contract tightenings. Unicode configured-key mismatches fail closed.
+
+`make check` runs tests plus example after installing `.[test]`; `make stress` runs the concurrent DAG/retry workload. Actual `evidence/concurrent-600-tasks.json`: 200 workflows/600 tasks, four workers, 200 authored transient retries, every DAG result/attempt checked. This is synthetic functional evidence, not capacity, p99 or an SLO. See [boundary decisions](docs/adr/0001-boundaries-and-workload.md) and SECURITY.md for limits.
+
+Optional isolated demo: `docker build -t nileflow-local .` then `docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m nileflow-local`. CI builds/runs it separately; local editing had no Docker daemon. Container build downloads service packages; runtime is network-disabled. Mutable base/dependency ranges mean this is not hermetic. No production-readiness certification is implied.
