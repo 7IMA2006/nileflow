@@ -43,3 +43,56 @@ def run_with_heartbeat(engine,handlers,lease_seconds=30):
     finally:
         stop.set();thread.join()
     return True
+
+
+def main(argv=None) -> int:
+    """Run a worker process: claim tasks from the shared database until stopped.
+
+        python -m nileflow.worker --db nileflow.db --lease-seconds 30
+        python -m nileflow.worker --db nileflow.db --once      # one task, then exit
+
+    Each claimed task runs under a renewing lease, so a worker that is killed
+    mid-task loses the lease and the task is retried by another worker.
+    """
+    import argparse
+    import logging
+    import os
+    import sys
+    import time
+
+    from .engine import Engine
+    from .handlers import all_handlers
+    from .logging_setup import worker_logger
+
+    parser = argparse.ArgumentParser(description="NileFlow worker process")
+    parser.add_argument("--db", default=os.environ.get("NILEFLOW_DB", "nileflow.db"))
+    parser.add_argument("--lease-seconds", type=float, default=30)
+    parser.add_argument("--poll", type=float, default=1.0)
+    parser.add_argument("--once", action="store_true", help="process at most one task, then exit")
+    args = parser.parse_args(argv)
+
+    log = worker_logger(os.getpid())
+    engine = Engine(args.db)
+    handlers = all_handlers()
+    log.info("worker started", extra={"db": args.db, "handlers": sorted(handlers), "lease_seconds": args.lease_seconds})
+    processed = 0
+    try:
+        while True:
+            worked = run_with_heartbeat(engine, handlers, lease_seconds=args.lease_seconds)
+            if worked:
+                processed += 1
+                if args.once:
+                    break
+            elif args.once:
+                break
+            else:
+                time.sleep(args.poll)
+    except KeyboardInterrupt:
+        log.info("worker stopping", extra={"processed": processed})
+        return 0
+    log.info("worker exiting", extra={"processed": processed})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
