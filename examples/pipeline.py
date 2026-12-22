@@ -1,16 +1,12 @@
 """A real three-stage fan-out/fan-in data job. No model or API key needed."""
 import json,sys
 from nileflow.engine import Engine
+from nileflow.handlers import all_handlers
 from nileflow.worker import run_once
 
 def main(path='example.db'):
     engine=Engine(path)
-    handlers={
-      'extract':lambda payload,parents:payload['values'],
-      'sum':lambda payload,parents:sum(parents['extract']),
-      'count':lambda payload,parents:len(parents['extract']),
-      'mean':lambda payload,parents:parents['sum']/parents['count'],
-    }
+    handlers=all_handlers()
     wid=engine.submit([
       {'name':'extract','handler':'extract','payload':{'values':[10,20,30,40]}},
       {'name':'sum','handler':'sum','depends_on':['extract']},
