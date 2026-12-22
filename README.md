@@ -1,104 +1,128 @@
 # NileFlow
 
-A durable **local** DAG job engine for data and AI pipelines. SQLite stores workflows, tasks, dependencies, expiring worker leases and an append-only event log. Built as an experimental open-source systems project, not a production orchestration replacement.
+A durable DAG job engine that runs on a single SQLite file. It schedules tasks, hands them to local workers under expiring leases, retries failures, recovers work from workers that died mid-task, and keeps an append-only event log you can inspect.
 
-## Working features
+It exists to answer one question properly: what happens when a worker dies between claiming a task and committing its result? NileFlow fences that write with a per-attempt lease token, keeps every state change and its audit event in one transaction, and tests the failure with real processes, not mocks.
 
-- Workflow submission with content-checked idempotency keys.
-- DAG validation, cycle rejection, dependency-aware execution and fan-in outputs.
-- Atomic task claims using `BEGIN IMMEDIATE`, WAL and a busy timeout.
-- Per-attempt random lease tokens. Expired workers cannot commit stale results.
-- Heartbeat renewal, lease-expiry recovery, bounded attempts and exponential retry delay.
-- Transitive cancellation after dependency failure, and explicit workflow cancellation.
-- FastAPI submission/status/cancellation/events interface and locally registered handlers.
-- No code execution from payloads. Payloads and results are JSON.
-- 22 tests including parallel claims, restart recovery, stale completion, retries and cancellation.
+This is an experimental systems project. It is not a replacement for Airflow, Dagster, Temporal or Celery, and it makes no production-readiness claim.
 
-## Architecture
+## Quick start (standard library only)
 
-```text
-Client -> submit DAG + idempotency key -> SQLite transaction
-                                               |
-Worker -> claim ready task -> attempt lease -----+
-   |            |
- handler     heartbeat
-   |
- complete / fail -> fenced state transition -> children become eligible
-                                               |
-                              ordered audit events + API inspection
+The engine, the worker helper and the example import nothing outside the Python standard library. Python 3.10+.
+
+```bash
+python3 -m examples.pipeline
 ```
 
-## Run
+That submits a four-task fan-out/fan-in DAG (extract values, sum, count, join to a mean), runs it to completion with the built-in worker loop, and prints the workflow with its per-task results. The last task computes `25.0` from `[10, 20, 30, 40]`.
+
+The example writes `example.db` in the current directory. It uses a fixed idempotency key, so running it again returns the existing workflow instead of duplicating it. Delete `example.db` to execute from scratch.
+
+## HTTP API
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate
+. .venv/bin/activate
 pip install -e '.[test]'
-pytest -q
-python examples/pipeline.py
+export NILEFLOW_API_KEY=local-dev-key
 uvicorn nileflow.api:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-The example extracts `[10,20,30,40]`, runs sum and count independently, and joins them to compute a mean of `25.0`. Re-running it uses the same workflow rather than creating duplicates. Run against a fresh DB to execute again.
+```bash
+# submit
+curl -s localhost:8000/workflows -H "X-API-Key: $NILEFLOW_API_KEY" \
+  -H 'content-type: application/json' -d '{
+    "idempotency_key": "readme-demo-1",
+    "tasks": [
+      {"name": "extract", "handler": "extract", "payload": {"values": [10, 20, 30, 40]}},
+      {"name": "sum", "handler": "sum", "depends_on": ["extract"]},
+      {"name": "mean", "handler": "mean", "depends_on": ["sum"]}
+    ]}'
 
-The API submits and inspects work. It does not execute handlers itself. A worker process imports a trusted handler registry and calls `run_once(engine, handlers)`. Long-running handlers must arrange heartbeats using the engine API; the simple worker helper does not run a heartbeat thread. An expired attempt may continue computing, but its state write is rejected.
+# inspect, cancel, events, metrics
+curl -s localhost:8000/workflows/<id>        -H "X-API-Key: $NILEFLOW_API_KEY"
+curl -s -X POST localhost:8000/workflows/<id>/cancel -H "X-API-Key: $NILEFLOW_API_KEY"
+curl -s localhost:8000/workflows/<id>/events -H "X-API-Key: $NILEFLOW_API_KEY"
+curl -s localhost:8000/metrics               -H "X-API-Key: $NILEFLOW_API_KEY"
+```
 
-## Execution guarantees, read before use
+Every route requires `X-API-Key` to match `NILEFLOW_API_KEY`. An unset server key fails closed with 503 rather than opening the API. The API submits and inspects work; it never executes handlers. A worker process imports a trusted handler registry and calls `run_once(engine, handlers)` or `run_with_heartbeat(...)`. Bind to loopback: there is shared-key authentication but no tenancy, secrets store, rate limiting or TLS.
 
-This is **at-least-once**, not exactly-once execution. Leases fence writes to this scheduler only. They cannot undo an external email, payment or model-provider call performed by a stale handler. Side-effecting handlers require their own idempotency key and external deduplication. Cancellation invalidates the lease but does not kill running Python code.
+`GET /metrics` returns Prometheus text gauges for task states, ready tasks, expired leases and retry attempts, computed from one consistent read. It contains no workflow IDs, task names, payloads or error text.
 
-SQLite serializes scheduler writes. Use one local disk database shared by local processes, not NFS or replicas. Tests cover 8 concurrent claim threads over 40 tasks, four independent OS processes completing 60 tasks without duplicate attempts, and a worker process exiting immediately after claiming a task. These are correctness tests, not a throughput benchmark. Worker clocks must agree if multiple processes share the DB. There is basic shared-key API authentication, but no tenancy, secrets service, retention policy or automatic deployment. Bind the demo API to loopback only.
+## Checks
 
-## Files
+```bash
+pip install -e '.[test]'
+make check    # test suite plus the example
+make smoke    # boots the real server and drives the HTTP API end to end
+make stress   # 200 workflows, 600 tasks, four worker threads
+```
 
-| File | Responsibility |
+`make check` passes on a clean clone after that install: **69 tests** on CPython 3.10.12 (Linux, SQLite 3.37.2). CI runs the same suite on 3.10, 3.11 and 3.12 plus a container build. `make smoke` is the served application, not the in-process test client: factory startup, API-key enforcement, submission, status, cancel and events over real HTTP.
+
+| Test file | What it establishes |
+| --- | --- |
+| `test_engine.py` | Idempotency, DAG validation and cycles, dependency outputs, restart, stale-token rejection, retry backoff, heartbeat extension, cancellation fencing, parallel claims, handler failure recording |
+| `test_atomicity_limits.py` | Injected failure during submission and completion rolls back both state and events; oversized submission and result leave no partial rows |
+| `test_races_metrics.py` | Cancel-versus-complete races repeat 30 times with one terminal event; heartbeat at the exact expiry boundary; metrics reads do not reconcile |
+| `test_process_recovery.py` | Real OS processes: one dies immediately after claiming; four claimers complete 60 tasks with no duplicate attempt |
+| `test_randomized_recovery.py` | Seeded random DAGs assert ordering, bounded attempts, terminal states, unique ordered events |
+| `test_heartbeat_worker.py` | A handler outliving its first lease stays on attempt 1; oversized or non-finite results fail instead of hanging |
+| `test_backup.py` | Online snapshot restores committed work, never overwrites, and cleans up on deadline |
+| `test_api.py`, `test_boundary_contracts.py` | Auth fails closed, metrics are authenticated, 413 on raw and chunked bodies over the cap, numeric contract rejection |
+
+## How it works
+
+```text
+client -> submit DAG + idempotency key -> one SQLite transaction
+                                            |
+worker -> claim ready task -> attempt + lease token
+   |            |
+ handler     heartbeat renews the lease
+   |
+ complete / fail -> fenced state transition -> children become eligible
+                                            |
+                          ordered events + /metrics inspection
+```
+
+- **Fencing.** A claim writes a fresh random token and a lease deadline. Every completion, failure and heartbeat must present that token while the lease is still valid; anything else raises `LostLease` and changes nothing. A worker that stalls past its lease can keep computing, but its write is rejected.
+- **Atomicity.** Task state and its audit event commit together, so a crash cannot leave a succeeded task without its event or the reverse. Transactions wrap state changes only, never handler execution, which keeps SQLite's write lock short.
+- **Recovery without a janitor.** Expired leases are reconciled when a worker claims or a status is read. A task with attempts left returns to `pending`; the last attempt fails and its descendants are cancelled transitively.
+- **Explicit tradeoffs.** Different workflow content under the same idempotency key is rejected rather than silently reused. Failed parents cancel descendants instead of leaving them pending forever. Payloads and results are JSON; no code from a payload is executed. Lease, backoff and result values must be finite; names, keys and payloads are size-limited.
+
+## Evidence
+
+Recorded on one local machine (CPython 3.10.12, SQLite 3.37.2, Linux 7.3.4, temporary filesystem). These are single runs of functional workloads, not capacity, latency percentiles or an SLO.
+
+| File | Run |
+| --- | --- |
+| `evidence/local-load.json` | `benchmarks/local_load.py`: 1,000 no-op tasks, 4 threads, 1,585 tasks/s, claim+complete p50 0.47 ms, p95 0.59 ms, every task succeeded once |
+| `evidence/concurrent-600-tasks.json` | `benchmarks/dag_workload.py`: 200 workflows / 600 tasks, 4 workers, 200 injected transient retries, all DAG results verified, 0.78 s |
+
+Re-run both on your own disk before drawing any capacity conclusion. Threads here are not network workers, and the no-op handler does no application work.
+
+## Limits
+
+- **At-least-once, not exactly-once.** Leases fence writes to this scheduler only. They cannot undo an email, payment or model call already performed by a stale handler. Side-effecting handlers need their own idempotency key and external deduplication. Cancellation invalidates the lease; it does not kill running Python.
+- **One disk, one machine.** SQLite serializes scheduler writes. Use one local database shared by local processes, never NFS or replicas. Worker clocks must agree if processes share the database.
+- **No operational layer.** No tenancy, schema migrations, retention policy, dead-letter store, alerting, dashboard, encryption or automatic deployment. `docs/RECOVERY.md` describes the manual backup and restore drill, including what it does not prove.
+- **Not a benchmark.** The numbers above are single local runs, and the container image is not hermetic because dependency ranges are resolved at build time.
+- **Bounded, not exhaustive, testing.** Randomized recovery samples seeded scenarios; race tests repeat fixed interleavings. No claim of exhaustive model checking, power-cut or filesystem-corruption safety.
+
+## Repository layout
+
+| Path | Contents |
 | --- | --- |
 | `nileflow/engine.py` | Schema, transactions, DAG validation, claims, leases, retries, state and event queries |
-| `nileflow/worker.py` | Trusted handler dispatch, result serialization check, failure reporting |
-| `nileflow/api.py` | Local HTTP submission and inspection |
-| `examples/pipeline.py` | Executable fan-out/fan-in example |
-| `tests/test_engine.py` | Failure, recovery, idempotency, concurrency and validation tests |
-| `tests/test_api.py` | HTTP integration tests |
-| `.github/workflows/ci.yml` | Python 3.10/3.11/3.12 test matrix |
+| `nileflow/worker.py` | Trusted handler dispatch, result validation, optional heartbeat thread |
+| `nileflow/api.py` | FastAPI submission and inspection, API-key dependency, byte-limit middleware |
+| `nileflow/backup.py` | Online SQLite snapshot with integrity check and deadline |
+| `examples/pipeline.py` | Executable fan-out/fan-in demo, standard library only |
+| `benchmarks/` | Local load and concurrent DAG workloads |
+| `scripts/api_smoke.py` | End-to-end check of the served HTTP API |
+| `docs/` | Recovery runbook and boundary decisions |
+| `evidence/` | Recorded run output, including the caveats above |
+| `SECURITY.md` | Threat boundaries and what authentication does not cover |
 
-## Design tradeoffs
-
-A transaction covers each state transition, never handler execution. This keeps database lock duration short. An expired lease is reconciled on claim or status inspection, so no separate janitor is needed, but recovery is not instantaneous without polling. Different workflow content under the same idempotency key is rejected rather than silently reused. Failed parents cancel descendants instead of leaving them pending forever.
-
-Next: load benchmarks, schema migrations, structured metrics and an authenticated UI. No certification, commercial use or adoption claim is made.
-
-MIT license.
-
-## API protection and heartbeat helper
-
-All workflow API routes now require `X-API-Key` matching `NILEFLOW_API_KEY`; an unset server key fails closed. Read `SECURITY.md`. The earlier no-auth limitation is superseded by this basic shared-key control, not by full production authorization. `run_with_heartbeat(engine, handlers, lease_seconds=30)` renews a task's lease in a helper thread. A regression runs a real handler beyond its initial lease and checks it stays on attempt 1. Renewal failure fences helper publication, but cannot interrupt handler side effects. The simpler `run_once` remains available without automatic renewal.
-
-## Operational snapshot and reproducible local load
-
-Authenticated `GET /metrics` returns Prometheus text gauges for task states, ready tasks, expired running leases and retry attempts. They are computed from a consistent database read without reconciling or changing task state. An expired lease remains visible until a worker claim or status read reconciles it. Metrics do not contain workflow IDs, task names, payloads or handler-error text. There is no collector, alert manager or dashboard deployed. Metric reads scan the local database and should not be scraped aggressively on large histories; start at 60 seconds.
-
-`python benchmarks/local_load.py` submits and completes 1,000 no-op tasks with four local threads. The recorded single run is in `evidence/local-load.json`. Its timing reflects the temporary filesystem and machine used for that run, not durable-disk performance, production capacity or an SLO. No application/model work is included. Every task succeeded at attempt 1. Re-run on your target disk and workload before making a capacity decision.
-
-Regression tests now repeat cancellation-versus-completion races 30 times, checking only one terminal event can win, and verify heartbeat fencing at the exact expiry boundary. They do not prove all possible OS/crash/storage interleavings. 26 local tests pass.
-
-## Transaction failure and input limits
-
-State changes and audit events commit together. Regression tests inject exceptions during the second submission event and during completion-event persistence; both prove that partial rows/state changes roll back. These are injected Python failures, not physical power-cut or filesystem-corruption tests.
-
-Lease duration and retry backoff must be finite numbers; NaN/Infinity are rejected rather than producing stuck tasks. Names/handler identifiers and idempotency keys are limited to 200 characters, and serialized workflow/result JSON to 1 MB each. These application checks run after HTTP body parsing and are not an ingress/body-size or memory-exhaustion defense. Configure a reverse proxy body limit before exposing the API. Oversized results do not commit success and the existing attempt can still submit a smaller result or expire/retry. 38 local tests pass.
-
-## Backup and restore drill
-
-`python -m nileflow.backup --source nileflow.db --destination backups/new-name.db` creates an exclusive mode-0600 online SQLite snapshot and runs integrity checking. The restore regression checks a running task recovers under a new attempt and its old token cannot complete. Follow `docs/RECOVERY.md` before any restore: stop original workers, reconcile external side effects and never run original/restored databases as peers. No offsite backup, encryption, retention schedule or measured RPO/RTO is supplied. 40 local tests pass.
-
-Ten seeded randomized DAG scenarios combine completion, failure and expiry. They assert dependency ordering, bounded attempts, eventual terminal states, ordered unique events, at most one success event and rejection of every expired token. This samples scenarios; it is not exhaustive model checking. 50 local tests pass in the current suite.
-
-Worker result validation uses the same JSON/finite-number/1 MB contract as engine completion, before the commit branch. Oversized or nonserializable results become normal failed attempts (with configured retry policy), rather than leaving the simple worker's task running until its lease expires. This does not make large handler computation memory-bounded: handlers still run trusted local Python and can allocate before returning.
-
-## Operational release 0.2
-
-API body cap is enforced on actual bytes before parsing, including chunked bodies. Unknown task/submission fields are rejected so misspelled retry settings cannot silently apply defaults. Numeric lease/backoff ranges now reject bool, huge integers and nonfinite inputs; leases max one day, base retry backoff max one hour. These are explicit contract tightenings. Unicode configured-key mismatches fail closed.
-
-`make check` runs tests plus example after installing `.[test]`; `make stress` runs the concurrent DAG/retry workload. Actual `evidence/concurrent-600-tasks.json`: 200 workflows/600 tasks, four workers, 200 authored transient retries, every DAG result/attempt checked. This is synthetic functional evidence, not capacity, p99 or an SLO. See [boundary decisions](docs/adr/0001-boundaries-and-workload.md) and SECURITY.md for limits.
-
-Optional isolated demo: `docker build -t nileflow-local .` then `docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m nileflow-local`. CI builds/runs it separately; local editing had no Docker daemon. Container build downloads service packages; runtime is network-disabled. Mutable base/dependency ranges mean this is not hermetic. No production-readiness certification is implied.
+MIT licensed.
