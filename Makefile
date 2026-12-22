@@ -1,6 +1,13 @@
-.PHONY: check stress
-check:
+PYTHONPATH := .
+export PYTHONPATH
+
+.PHONY: demo test check smoke stress
+demo:
+	python -m examples.pipeline
+test:
 	python -m pytest tests -q
-	python examples/pipeline.py
+check: test demo
+smoke:
+	python scripts/api_smoke.py
 stress:
-	PYTHONPATH=. python benchmarks/dag_workload.py
+	python benchmarks/dag_workload.py
