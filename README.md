@@ -18,6 +18,27 @@ That submits a four-task fan-out/fan-in DAG (extract values, sum, count, join to
 
 The example writes `example.db` in the current directory. It uses a fixed idempotency key, so running it again returns the existing workflow instead of duplicating it. Delete `example.db` to execute from scratch.
 
+## A real workload: the Arabic review pipeline
+
+`examples/pipeline.py` is arithmetic on four numbers. The committed workload is a real
+text pipeline over `data/arabic_reviews.csv` (40 self-authored Arabic reviews, committed
+so it runs as-is):
+
+```bash
+python3 -m examples.arabic_text_pipeline      # or: make text
+```
+
+It builds a 40-task DAG: one task per accepted review, fanning in to `aggregate` and then
+`report`. Each row task normalizes Arabic (alef forms unified, diacritics and tatweel
+removed), counts words and content words, and returns its top words; `aggregate` merges
+them; `report` writes `out/report.json` and `out/report.md`.
+
+On the committed CSV it reads 40 rows, accepts 38, rejects 2 with a stated reason (row 12
+is empty after normalization, row 14 has fewer than two words), and reports 322 words and a
+mean of 8.47 words per review. Those numbers come from this exact file; the command
+reproduces them. The statistics are deliberately simple: the point of the workload is that
+its stages can die and be retried, not that counting words is hard.
+
 ## HTTP API
 
 ```bash
